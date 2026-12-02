@@ -6,6 +6,8 @@ from app.agent.prompts import interview_messages
 from app.agent.state_machine import transition
 from app.agent.tools import question_bank, job_description, scorecard
 from app.parsers.resume import extract
+from app.parsers.defense_material import extract_text
+from app.api.contracts import DefenseContent
 from app.services.common import ServiceError, dump, now, uid
 from app.services.message import append_event
 from app.services.session import enqueue_report
@@ -29,6 +31,7 @@ class Orchestrator:
                 db.execute("UPDATE responses SET status='failed' WHERE id=?",(row['id'],))
             db.execute("UPDATE reports SET status='queued' WHERE status='processing'")
             db.execute("UPDATE resumes SET status='queued' WHERE status='processing'")
+            db.execute("UPDATE defense_materials SET status='queued' WHERE status='processing'")
         self.loop_task=asyncio.create_task(self.loop())
 
     async def stop(self):
@@ -44,7 +47,7 @@ class Orchestrator:
             while len(self.tasks)<4:
                 job=None
                 with self.db.transaction() as db:
-                    for table in ('responses','reports','resumes'):
+                    for table in ('responses','reports','resumes','defense_materials'):
                         row=db.execute(f"SELECT id FROM {table} WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
                         if row:
                             db.execute(f"UPDATE {table} SET status='processing' WHERE id=? AND status='queued'",(row['id'],))
@@ -60,7 +63,8 @@ class Orchestrator:
             async with asyncio.timeout(self.settings.llm_timeout+30):
                 if table=='responses': await self.process_response(identifier)
                 elif table=='reports': await self.process_report(identifier)
-                else: await self.process_resume(identifier)
+                elif table=='resumes': await self.process_resume(identifier)
+                else: await self.process_material(identifier)
         except WorkCancelled:
             pass
         except asyncio.CancelledError:
@@ -86,6 +90,7 @@ class Orchestrator:
         weak=self.db.all('SELECT dimension_key,note FROM weak_points WHERE user_id=? ORDER BY created_at DESC LIMIT 10',(row['user_id'],)) if user['memory_enabled'] else []
         return {'session':row,'scene':row['scene'],'sceneConfig':json.loads(row['scene_config']),
                 'profile':json.loads(row['profile_snapshot']),'resume':json.loads(row['resume_snapshot']) if row['resume_snapshot'] else None,
+                'materials':[json.loads(r['snapshot']) for r in self.db.all('SELECT snapshot FROM session_materials WHERE session_id=? ORDER BY material_id',(session_id,))],
                 'memories':memories,'weakPoints':weak,
                 'messages':self.db.all('SELECT * FROM messages WHERE session_id=? ORDER BY seq',(session_id,))}
 
@@ -94,14 +99,18 @@ class Orchestrator:
         if not response: raise WorkCancelled()
         context=self.context(response['session_id']); session=context['session']
         answer=context['messages'][-1]['content']
-        stage,turns=transition(session['stage'],session['stage_turns'],answer)
+        stage,turns=transition(session['stage'],session['stage_turns'],answer,session['mode'])
         context.update(stage=stage,stageTurns=turns)
         self.emit(response_id,'thinking',{})
         tool_call=uid('tool')
-        self.emit(response_id,'tool_started',{'toolCallId':tool_call,'toolName':'question_bank.search'})
+        tool_name='defense_material.questions' if session['mode']=='defense' else 'question_bank.search'
+        self.emit(response_id,'tool_started',{'toolCallId':tool_call,'toolName':tool_name})
         keywords=context['sceneConfig'].get('targetRole','')+' '+answer
         context['questions']=question_bank.search(session['scene'],stage,keywords)
-        self.emit(response_id,'tool_finished',{'toolCallId':tool_call,'toolName':'question_bank.search','status':'completed','questionIds':[q['questionId'] for q in context['questions']]})
+        if session['mode']=='defense':
+            from app.agent.tools.defense_material import questions
+            context['questions']=questions(context,stage)
+        self.emit(response_id,'tool_finished',{'toolCallId':tool_call,'toolName':tool_name,'status':'completed','questionIds':[q['questionId'] for q in context['questions']]})
         jd=context['sceneConfig'].get('jobDescription')
         if jd:
             tool_call=uid('tool')
@@ -136,7 +145,7 @@ class Orchestrator:
         context=self.context(report['session_id'])
         result=await scorecard.generate(self.provider,context)
         stamp=now()
-        result.update(reportId=report_id,sessionId=report['session_id'],mode='interview',status='completed',generatedAt=stamp)
+        result.update(reportId=report_id,sessionId=report['session_id'],mode=context['session']['mode'],status='completed',generatedAt=stamp)
         with self.db.transaction() as db:
             if not db.execute('SELECT 1 FROM reports WHERE id=?',(report_id,)).fetchone(): raise WorkCancelled()
             db.execute("UPDATE reports SET status='completed',content=?,generated_at=? WHERE id=?",(dump(result),stamp,report_id))
@@ -149,7 +158,7 @@ class Orchestrator:
             enabled=db.execute('SELECT memory_enabled FROM users WHERE id=?',(user_id,)).fetchone()[0]
             # Store only report-derived dimension tags, never raw passwords or user text.
             if enabled and result['weakPointTags']:
-                summary='下次面试重点练习：'+'、'.join(scorecard.DIMENSIONS[k] for k in result['weakPointTags'])
+                summary='下次训练重点练习：'+'、'.join(scorecard.dimensions_for(context)[k] for k in result['weakPointTags'])
                 db.execute('INSERT INTO memories VALUES (?,?,?,?,?)',(uid('mem'),user_id,report['session_id'],summary,stamp))
 
     async def process_resume(self,resume_id):
@@ -175,4 +184,12 @@ class Orchestrator:
                     append_event(db,waiting['id'],'done',{})
                     db.execute("UPDATE responses SET status='failed' WHERE id=?",(waiting['id'],))
             else:
-                db.execute("UPDATE resumes SET status='failed',error=?,updated_at=? WHERE id=?",(message,now(),identifier))
+                db.execute(f"UPDATE {table} SET status='failed',error=?,updated_at=? WHERE id=?",(message,now(),identifier))
+
+    async def process_material(self,identifier):
+        row=self.db.one('SELECT * FROM defense_materials WHERE id=?',(identifier,))
+        if not row: raise WorkCancelled()
+        text=await asyncio.to_thread(extract_text,row['file_data'],row['file_name'])
+        result=DefenseContent.model_validate(await self.provider.structure_material(text)).model_dump()
+        with self.db.transaction() as db:
+            db.execute("UPDATE defense_materials SET status='review_required',parsed_content=?,error=NULL,updated_at=? WHERE id=? AND status='processing'",(dump(result),now(),identifier))

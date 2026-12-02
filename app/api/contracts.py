@@ -5,9 +5,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 Short = Annotated[str, Field(min_length=1, max_length=120)]
 Text = Annotated[str, Field(min_length=1, max_length=10000)]
 Password = Annotated[str, StringConstraints(strip_whitespace=False), Field(min_length=8,max_length=128)]
-Scene = Literal['employment','volunteer','club']
-Stage = Literal['opening','self_introduction','experience_followup','situational_questions','candidate_questions','review']
-DimensionKey = Literal['expression_clarity','logic','role_match','adaptability']
+Scene = Literal['employment','volunteer','club','thesis','research','course']
+ProfileType = Literal['employment','volunteer','club','defense']
+Mode = Literal['interview','defense']
+Stage = Literal['opening','self_introduction','experience_followup','situational_questions','candidate_questions','review','presentation','questioning','summary']
+DimensionKey = Literal['expression_clarity','logic','role_match','adaptability','topic_value','research_depth','expression']
 T = TypeVar('T')
 
 class Contract(BaseModel):
@@ -90,13 +92,19 @@ class ClubDetail(Contract):
     relevantExperience: list[Text] = Field(default_factory=list, max_length=20)
     motivation: Annotated[str, Field(max_length=2000)] = ''
 
-DETAILS = {'employment':EmploymentDetail,'volunteer':VolunteerDetail,'club':ClubDetail}
+class DefenseDetail(Contract):
+    topic: Annotated[str, Field(max_length=500)] = ''
+    researchField: Annotated[str, Field(max_length=500)] = ''
+    methods: list[Short] = Field(default_factory=list, max_length=50)
+    results: list[Text] = Field(default_factory=list, max_length=30)
+
+DETAILS = {'employment':EmploymentDetail,'volunteer':VolunteerDetail,'club':ClubDetail,'defense':DefenseDetail}
 
 class ProfileCreateDTO(Contract):
-    type: Scene
+    type: ProfileType
     displayName: Short
     baseInfo: BaseInfo = Field(default_factory=BaseInfo)
-    detail: EmploymentDetail | VolunteerDetail | ClubDetail
+    detail: EmploymentDetail | VolunteerDetail | ClubDetail | DefenseDetail
     @model_validator(mode='before')
     @classmethod
     def select_detail(cls, values):
@@ -141,6 +149,7 @@ class ResumeImportDTO(Contract):
     selectedFields: list[Literal['education','projects','skills','certificates']] = Field(min_length=1, max_length=4)
 
 class SceneConfig(Contract):
+    topic: Annotated[str, Field(max_length=500)] = ''
     targetRole: Annotated[str, Field(max_length=120)] = ''
     jobDescription: Annotated[str, Field(max_length=12000)] = ''
     activityType: Annotated[str, Field(max_length=120)] = ''
@@ -149,15 +158,26 @@ class SceneConfig(Contract):
     requirements: Annotated[str, Field(max_length=2000)] = ''
 
 class SessionCreateDTO(Contract):
-    mode: Literal['interview']
+    mode: Mode
     scene: Scene
     sceneConfig: SceneConfig
     profileId: Short
     modality: Literal['text','voice'] = 'text'
     resumeId: Short | None = None
+    materialIds: list[Short] = Field(default_factory=list, max_length=10)
     clientSessionId: Short
     @model_validator(mode='after')
     def scene_required(self):
+        if self.mode == 'defense':
+            if self.scene not in ('thesis','research','course'):
+                raise ValueError('答辩模式需要 thesis、research 或 course 场景')
+            if not self.sceneConfig.topic or not self.materialIds:
+                raise ValueError('答辩需要填写 topic 并选择已确认的 materialIds')
+            if self.resumeId:
+                raise ValueError('答辩不使用 resumeId')
+            return self
+        if self.scene not in ('employment','volunteer','club') or self.materialIds:
+            raise ValueError('面试模式与场景或材料不匹配')
         name = {'employment':'targetRole','volunteer':'activityType','club':'targetClub'}[self.scene]
         if not getattr(self.sceneConfig, name):
             raise ValueError(f'{self.scene} 场景需要填写 {name}')
@@ -256,6 +276,38 @@ class ParseJobVO(Contract):
     jobId: str
     status: str
 
+class DefenseContent(Contract):
+    topic: Annotated[str, Field(max_length=500)] = ''
+    outline: list[Text] = Field(default_factory=list, max_length=50)
+    keyPoints: list[Text] = Field(default_factory=list, max_length=50)
+    methods: list[Text] = Field(default_factory=list, max_length=50)
+    results: list[Text] = Field(default_factory=list, max_length=50)
+    possibleQuestions: list[Text] = Field(default_factory=list, max_length=30)
+    warnings: list[Short] = Field(default_factory=list, max_length=30)
+
+class DefensePatchDTO(NonEmptyPatch):
+    topic: Annotated[str, Field(min_length=1, max_length=500)] | None = None
+    outline: list[Text] | None = Field(default=None, max_length=50)
+    keyPoints: list[Text] | None = Field(default=None, max_length=50)
+    methods: list[Text] | None = Field(default=None, max_length=50)
+    results: list[Text] | None = Field(default=None, max_length=50)
+    possibleQuestions: list[Text] | None = Field(default=None, max_length=30)
+
+class DefenseMaterialVO(Contract):
+    materialId: str
+    fileName: str
+    mimeType: str
+    status: Literal['uploaded','queued','processing','review_required','confirmed','failed']
+    createdAt: str
+    updatedAt: str
+    parsedContent: DefenseContent | None = None
+    error: str | None = None
+
+class DefenseParseVO(DefenseContent):
+    status: str
+    jobId: str | None
+    error: str | None
+
 class ResumeParseVO(ParsedContent):
     status: str
     jobId: str | None
@@ -269,7 +321,7 @@ class ResumeSnapshot(Contract):
 class SessionVO(Contract):
     sessionId: str
     title: str
-    mode: Literal['interview']
+    mode: Mode
     scene: Scene
     status: Literal['active','generating_report','completed','failed','cancelled']
     stage: Stage
@@ -285,6 +337,7 @@ class SessionVO(Contract):
     sceneConfig: SceneConfig | None = None
     profileSnapshot: ProfileVO | None = None
     resumeSnapshot: ResumeSnapshot | None = None
+    materialSnapshots: list[dict] = Field(default_factory=list)
     firstPrompt: str | None = None
     messagesUrl: str | None = None
     activeResponseId: str | None = None
@@ -305,7 +358,7 @@ class MessageAcceptedVO(Contract):
 class ReportVO(Scorecard):
     reportId: str
     sessionId: str
-    mode: Literal['interview']
+    mode: Mode
     status: Literal['completed']
     overallScore: int
     weakPointTags: list[DimensionKey]
@@ -315,7 +368,7 @@ class ReportVO(Scorecard):
 class WeakPointVO(Contract):
     weakPointId: str
     sessionId: str
-    mode: Literal['interview']
+    mode: Mode
     dimensionKey: DimensionKey
     messageIds: list[str]
     note: str

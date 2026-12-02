@@ -2,7 +2,7 @@ import json
 from app.services import profile
 from app.services.common import ServiceError, dump, fingerprint, idem_get, idem_put, now, owned, paginate, uid
 
-SCENE_LABELS={'employment':'求职','volunteer':'志愿者','club':'社团'}
+SCENE_LABELS={'employment':'求职','volunteer':'志愿者','club':'社团','thesis':'论文','research':'科研','course':'课程'}
 
 def view(row,db=None,detail=False):
     snapshot=json.loads(row['profile_snapshot'])
@@ -16,6 +16,7 @@ def view(row,db=None,detail=False):
     active=db.execute("SELECT id FROM responses WHERE session_id=? AND status IN ('queued','processing','waiting_report') ORDER BY created_at DESC LIMIT 1",(row['id'],)).fetchone() if db else None
     result['activeResponseId']=active['id'] if active else None
     if detail:
+        result['materialSnapshots']=[json.loads(r['snapshot']) for r in db.execute('SELECT snapshot FROM session_materials WHERE session_id=? ORDER BY material_id',(row['id'],))]
         first=db.execute('SELECT content FROM messages WHERE session_id=? AND seq=1',(row['id'],)).fetchone()
         result.update(sceneConfig=json.loads(row['scene_config']),profileSnapshot=snapshot,
                       resumeSnapshot=json.loads(row['resume_snapshot']) if row['resume_snapshot'] else None,
@@ -34,7 +35,7 @@ def create(database,user_id,body,key):
             idem_put(db,user_id,'sessions',key,digest,previous['id'])
             return view(dict(previous),db,True)
         snapshot=profile.view(owned(db,'profiles',body.profileId,user_id))
-        if snapshot['type']!=body.scene:
+        if snapshot['type']!=('defense' if body.mode=='defense' else body.scene):
             raise ServiceError(422,'PROFILE_TYPE_MISMATCH','画像类型与面试场景不匹配')
         resume_snapshot=None
         if body.resumeId:
@@ -42,12 +43,23 @@ def create(database,user_id,body,key):
             if resume['status']!='confirmed':
                 raise ServiceError(422,'MATERIAL_NOT_CONFIRMED','请先确认简历解析结果')
             resume_snapshot={'resumeId':resume['id'],'fileName':resume['file_name'],'parsedContent':json.loads(resume['parsed_content'])}
-        target={'employment':body.sceneConfig.targetRole,'volunteer':body.sceneConfig.activityType,'club':body.sceneConfig.targetClub}[body.scene]
-        title=f'{target} · {SCENE_LABELS[body.scene]}面试'[:120]
+        materials=[]
+        for material_id in dict.fromkeys(body.materialIds):
+            material=owned(db,'defense_materials',material_id,user_id)
+            if material['status']!='confirmed':
+                raise ServiceError(422,'MATERIAL_NOT_CONFIRMED','请先确认答辩材料解析结果')
+            materials.append({'materialId':material_id,'fileName':material['file_name'],'parsedContent':json.loads(material['parsed_content'])})
+        target=body.sceneConfig.topic if body.mode=='defense' else {'employment':body.sceneConfig.targetRole,'volunteer':body.sceneConfig.activityType,'club':body.sceneConfig.targetClub}[body.scene]
+        title=f'{target} · {SCENE_LABELS[body.scene]}' + ('答辩' if body.mode=='defense' else '面试')
+        title=title[:120]
         resource_id,stamp=uid('sess'),now()
         db.execute('INSERT INTO sessions (id,user_id,client_session_id,request_hash,title,mode,scene,scene_config,profile_snapshot,resume_snapshot,modality,status,stage,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                   (resource_id,user_id,body.clientSessionId,digest,title,'interview',body.scene,dump(data['sceneConfig']),dump(snapshot),dump(resume_snapshot) if resume_snapshot else None,body.modality,'active','opening',stamp,stamp))
+                   (resource_id,user_id,body.clientSessionId,digest,title,body.mode,body.scene,dump(data['sceneConfig']),dump(snapshot),dump(resume_snapshot) if resume_snapshot else None,body.modality,'active','opening',stamp,stamp))
+        for material in materials:
+            db.execute('INSERT INTO session_materials VALUES (?,?,?)',(resource_id,material['materialId'],dump(material)))
         first=f'你好，欢迎参加{target}的模拟面试。请先用一分钟介绍自己，重点说明与你申请方向相关的经历，以及你希望在本次面试中展示的优势。'
+        if body.mode=='defense':
+            first=f'你好，欢迎参加《{target}》的模拟答辩。请先陈述选题背景、研究方法、主要成果及你个人的工作。'
         db.execute('INSERT INTO messages VALUES (?,?,1,?,?,?,?,?,?,?)',(uid('msg'),resource_id,'assistant','question',first,'text','opening',None,stamp))
         idem_put(db,user_id,'sessions',key,digest,resource_id)
         return view(owned(db,'sessions',resource_id,user_id),db,True)
@@ -55,10 +67,10 @@ def create(database,user_id,body,key):
 def get(database,user_id,resource_id):
     with database.transaction() as db: return view(owned(db,'sessions',resource_id,user_id),db,True)
 
-def listing(database,settings,user_id,status,limit,cursor):
+def listing(database,settings,user_id,status,limit,cursor,mode='interview'):
     with database.transaction() as db:
-        rows=[view(dict(r),db) for r in db.execute('SELECT * FROM sessions WHERE user_id=?',(user_id,)) if not status or r['status']==status]
-    return paginate(rows,limit,cursor,f'sessions:{user_id}:{status}',settings.jwt_secret,('updatedAt','sessionId'))
+        rows=[view(dict(r),db) for r in db.execute('SELECT * FROM sessions WHERE user_id=? AND mode=?',(user_id,mode)) if not status or r['status']==status]
+    return paginate(rows,limit,cursor,f'sessions:{user_id}:{status}:{mode}',settings.jwt_secret,('updatedAt','sessionId'))
 
 def patch(database,user_id,resource_id,body):
     data=body.model_dump(exclude_unset=True)

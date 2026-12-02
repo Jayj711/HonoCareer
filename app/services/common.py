@@ -23,7 +23,7 @@ def fingerprint(value):
     return hashlib.sha256(dump(value).encode()).hexdigest()
 
 def owned(db, table, resource_id, user_id):
-    assert table in {"profiles", "resumes", "sessions", "weak_points"}
+    assert table in {"profiles", "resumes", "sessions", "weak_points", "defense_materials"}
     row = db.execute(f"SELECT * FROM {table} WHERE id=? AND user_id=?", (resource_id, user_id)).fetchone()
     if row is None:
         raise ServiceError(404, "NOT_FOUND", "资源不存在或不可访问")

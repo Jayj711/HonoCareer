@@ -10,8 +10,8 @@ def create(session_id:str,body:WeakPointDTO,request:Request,user:User):
     return ok(request,weak_point.create(request.app.state.db,user['id'],session_id,body))
 
 @router.get('/weak-points',response_model=R[Page[WeakPointVO]])
-def listing(request:Request,user:User,mode:Literal['interview']='interview',limit:Limit=20,cursor:Cursor=None):
-    return ok(request,weak_point.listing(request.app.state.db,request.app.state.settings,user['id'],limit,cursor))
+def listing(request:Request,user:User,mode:Literal['interview','defense']='interview',limit:Limit=20,cursor:Cursor=None):
+    return ok(request,weak_point.listing(request.app.state.db,request.app.state.settings,user['id'],limit,cursor,mode))
 
 @router.delete('/weak-points/{weak_point_id}',response_model=R[None])
 def delete(weak_point_id:str,request:Request,user:User):

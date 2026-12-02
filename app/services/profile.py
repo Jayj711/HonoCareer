@@ -4,7 +4,7 @@ from app.services.common import ServiceError, dump, fingerprint, idem_get, idem_
 
 def view(row):
     detail = json.loads(row['detail'])
-    required = {'employment':'targetRole','volunteer':'activityType','club':'targetClub'}[row['type']]
+    required = {'employment':'targetRole','volunteer':'activityType','club':'targetClub','defense':'topic'}[row['type']]
     return {'profileId':row['id'],'type':row['type'],'displayName':row['display_name'],
             'baseInfo':json.loads(row['base_info']),'detail':detail,'version':row['version'],
             'completionStatus':'ready' if detail.get(required) else 'draft',
@@ -30,7 +30,7 @@ def listing(database,settings,user_id,type,limit,cursor):
     return paginate(rows,limit,cursor,f'profiles:{user_id}:{type}',settings.jwt_secret,('updatedAt','profileId'))
 
 def matches(database,settings,user_id,scene,limit,cursor):
-    result=listing(database,settings,user_id,scene,limit,cursor)
+    result=listing(database,settings,user_id,'defense' if scene in ('thesis','research','course') else scene,limit,cursor)
     for item in result['items']:
         item.update(matchReason='画像类型与当前面试场景一致',isRecommended=item['completionStatus']=='ready')
     return result

@@ -1,8 +1,10 @@
-# HonoCareer 面试后端
+# HonoCareer 面试与答辩后端
 
 基于 FastAPI、SQLite 和 DeepSeek 的面试模拟后端。已实现求职、志愿者、社团三场景的完整文字面试：画像与已确认简历上下文、六阶段推进、动态追问、真实题库检索、持久化 SSE、四维评分及证据、历史、弱项与可控长期记忆。
 
-本仓库只提供后端服务与接口文档。答辩模块保留原目录占位，未混入面试实现。
+本仓库提供面试与答辩共用的 SQLite 后端服务。master 的答辩材料、课题陈述、评委提问、总结和四维评分已迁入根目录 `app/`，统一使用 main 的账号、持久化任务、SSE、鉴权和报告接口。修改密码后撤销所有设备会话的功能保留。
+
+答辩支持论文（thesis）、科研（research）、课程（course）场景，材料支持 PDF、DOCX、PPTX。合并后的唯一启动入口是根目录 `app.main:app`；不再保留第二套 MySQL 的 `backend/app` 启动入口。master 的原始实现仍可从 Git 历史查阅。
 
 ## 快速启动
 
@@ -75,4 +77,14 @@ scripts/        Schema导出工具
 
 采用单实例SQLite和单个uvicorn worker，最多4个并行后台任务。多进程部署前需要任务租约/共享队列与共享限流器。数据库、原文件及本地随机JWT密钥保存在忽略的 `data/`；`.env` 与密钥不提交。生产环境需配置TLS、独立JWT密钥、备份和服务端数据保留策略。
 
-真实云端端到端验收需要项目方DeepSeek Key；测试使用可注入provider及HTTP协议模拟。扫描件OCR、答辩、鸿蒙真机语音以及ArkUI-X三端安装编译尚未在本次实现中验收。
+真实云端端到端验收需要项目方DeepSeek Key；测试使用可注入provider及HTTP协议模拟。扫描件OCR、鸿蒙真机语音以及ArkUI-X三端安装编译尚未在本次实现中验收。答辩流程使用本地演示 provider 做集成测试，云端材料结构化与问答仍需有效 Key 验证。
+
+## 答辩接入
+
+1. 注册并登录，创建 `type=defense` 的画像，`detail.topic` 填写课题。
+2. `POST /api/v1/defense-materials` 上传材料（multipart，携带 Idempotency-Key）。
+3. 调用 `/{materialId}/parse`（POST 开始解析，GET 查询），校对 `parsedContent`，可通过 `/{materialId}/parsed-content` PATCH 修改，再 POST `/{materialId}/confirm`。
+4. `POST /api/v1/sessions`：`mode=defense`，`scene=thesis|research|course`，`sceneConfig.topic`、`profileId`、`materialIds`、`clientSessionId`。材料必须已确认且属于当前账号。
+5. 消息、SSE 续传、结束、报告和弱项复用现有接口。会话列表和弱项列表使用 `?mode=defense` 查询；默认仍为面试。
+
+答辩会话保存已确认材料快照，后续修改或删除原材料不会更改历史上下文。评分维度为 `topic_value`、`research_depth`、`expression`、`adaptability`。语音继续按 main 的约定由客户端负责 ASR/TTS，master 中未提交完整的云端语音模块未接入主服务。

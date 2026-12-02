@@ -3,8 +3,20 @@ from app.api.contracts import Scorecard
 from app.services.common import ServiceError
 
 DIMENSIONS={'expression_clarity':'表达清晰度','logic':'逻辑性','role_match':'岗位/场景匹配度','adaptability':'应变能力'}
+DEFENSE_DIMENSIONS={'topic_value':'选题价值','research_depth':'研究深度','expression':'答辩表达','adaptability':'临场应变'}
+
+def dimensions_for(context):
+    return DEFENSE_DIMENSIONS if context.get('session',{}).get('mode')=='defense' else DIMENSIONS
 
 def demo_scorecard(context):
+    if context.get('session',{}).get('mode')=='defense':
+        answers=[m for m in context['messages'] if m['role']=='user']
+        evidence=[m['id'] for m in answers]
+        return {'dimensions':[{'key':key,'label':label,'score':min(80,30+len(answers)*5) if answers else 0,
+            'evidence':evidence,'strengths':['已提供可复盘的陈述'] if answers else ['尚无可评价的回答'],
+            'issues':['研究结论需要更多可核实的证据'],'suggestions':['用材料中的方法、对照结果和局限补充陈述']}
+            for key,label in DEFENSE_DIMENSIONS.items()],
+            'summary':'本地规则演示评分，不代表云端AI对答辩能力的评估。','actionItems':['整理研究贡献、验证结果及局限']}
     answers=[m for m in context['messages'] if m['role']=='user']
     text='\n'.join(m['content'] for m in answers)
     evidence=[m['id'] for m in answers]
@@ -28,16 +40,17 @@ def demo_scorecard(context):
             'actionItems':[suggestions['logic'],suggestions['adaptability']]}
 
 async def generate(provider,context):
+    dimensions=dimensions_for(context)
     answers=[m for m in context['messages'] if m['role']=='user']
     raw=await provider.score(context) if answers else demo_scorecard(context)
     try:
         result=Scorecard.model_validate(raw).model_dump()
-        if {d['key'] for d in result['dimensions']}!=set(DIMENSIONS): raise ValueError('dimension mismatch')
+        if {d['key'] for d in result['dimensions']}!=set(dimensions): raise ValueError('dimension mismatch')
         allowed={m['id'] for m in answers}
         for dimension in result['dimensions']:
             if set(dimension['evidence'])-allowed: raise ValueError('fabricated evidence')
             if answers and not dimension['evidence']: raise ValueError('missing evidence')
-            dimension['label']=DIMENSIONS[dimension['key']]
+            dimension['label']=dimensions[dimension['key']]
         result['overallScore']=int(sum(d['score'] for d in result['dimensions'])/4+0.5)
         result['weakPointTags']=[d['key'] for d in result['dimensions'] if d['score']<70]
         result['evaluationSource']=provider.name if answers else 'insufficient_evidence'

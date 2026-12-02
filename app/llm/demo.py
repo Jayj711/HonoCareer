@@ -19,5 +19,9 @@ class DemoProvider:
             yield text[offset:offset+8]
     async def score(self,context):
         return demo_scorecard(context)
+    async def structure_material(self,text):
+        lines=[line.strip() for line in text.splitlines() if line.strip()]
+        return {'topic':lines[0][:500],'outline':lines[1:21],
+                'warnings':['本地规则演示，仅提取原文，请核对后确认']}
     async def close(self):
         pass

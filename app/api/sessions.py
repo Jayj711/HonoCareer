@@ -10,8 +10,8 @@ def create(body:SessionCreateDTO,request:Request,user:User,idempotency_key:Key):
     return ok(request,session.create(request.app.state.db,user['id'],body,idempotency_key))
 
 @router.get('',response_model=R[Page[SessionVO]])
-def listing(request:Request,user:User,mode:Literal['interview']='interview',status:Literal['active','generating_report','completed','failed','cancelled']|None=None,limit:Limit=20,cursor:Cursor=None):
-    return ok(request,session.listing(request.app.state.db,request.app.state.settings,user['id'],status,limit,cursor))
+def listing(request:Request,user:User,mode:Literal['interview','defense']='interview',status:Literal['active','generating_report','completed','failed','cancelled']|None=None,limit:Limit=20,cursor:Cursor=None):
+    return ok(request,session.listing(request.app.state.db,request.app.state.settings,user['id'],status,limit,cursor,mode))
 
 @router.get('/{session_id}',response_model=R[SessionVO])
 def get(session_id:str,request:Request,user:User):

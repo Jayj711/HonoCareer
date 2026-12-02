@@ -28,6 +28,17 @@ CREATE TABLE IF NOT EXISTS sessions (
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, ended_at TEXT,
  UNIQUE(user_id, client_session_id)
 );
+CREATE TABLE IF NOT EXISTS defense_materials (
+ id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), file_name TEXT NOT NULL,
+ mime_type TEXT NOT NULL, file_data BLOB NOT NULL, status TEXT NOT NULL,
+ parsed_content TEXT NOT NULL DEFAULT '{}', job_id TEXT, error TEXT,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_materials (
+ session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+ material_id TEXT NOT NULL, snapshot TEXT NOT NULL,
+ PRIMARY KEY(session_id,material_id)
+);
 CREATE TABLE IF NOT EXISTS messages (
  id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
  seq INTEGER NOT NULL, role TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL,
@@ -69,5 +80,5 @@ CREATE TABLE IF NOT EXISTS idempotency (
 CREATE INDEX IF NOT EXISTS session_history ON sessions(user_id,updated_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS profile_history ON profiles(user_id,type,updated_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS message_history ON messages(session_id,seq);
-PRAGMA user_version=1;
+PRAGMA user_version=2;
 """

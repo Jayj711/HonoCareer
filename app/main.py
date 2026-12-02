@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.exceptions import HTTPException
 from pydantic import ValidationError
-from app.api import auth,users,profiles,resumes,sessions,messages,reports,weak_points,memories
+from app.api import auth,users,profiles,resumes,defense_materials,sessions,messages,reports,weak_points,memories
 from app.api.contracts import ErrorVO
 from app.api.middleware import BodyLimitMiddleware,RateLimiter
 from app.agent.orchestrator import Orchestrator
@@ -32,8 +32,8 @@ def create_app(settings=None,provider=None):
         try: yield
         finally: await app.state.worker.stop()
 
-    application=FastAPI(title='HonoCareer 面试后端',version='1.0.0',lifespan=lifespan,
-                        description='求职、志愿者、社团模拟面试。Bearer 鉴权，JSON R 包装；SSE 为 text/event-stream。',
+    application=FastAPI(title='HonoCareer 面试与答辩后端',version='1.1.0',lifespan=lifespan,
+                        description='求职、志愿者、社团面试及论文、科研、课程答辩。Bearer 鉴权，JSON R 包装；SSE 为 text/event-stream。',
                         responses={code:{'model':ErrorVO} for code in (400,401,403,404,409,413,415,422,429,500,503)})
     application.state.limiter=RateLimiter()
 
@@ -78,7 +78,7 @@ def create_app(settings=None,provider=None):
 
     application.add_middleware(CORSMiddleware,allow_origins=list(settings.allowed_origins),allow_credentials=False,
                                allow_methods=['GET','POST','PATCH','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key','Last-Event-ID'],expose_headers=['X-Request-ID','Retry-After'])
-    for module in (auth,users,profiles,resumes,sessions,messages,reports,weak_points,memories):
+    for module in (auth,users,profiles,resumes,defense_materials,sessions,messages,reports,weak_points,memories):
         application.include_router(module.router,prefix='/api/v1')
 
     @application.get('/health',tags=['服务状态'])
