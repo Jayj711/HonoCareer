@@ -1,4 +1,4 @@
-"""Conservative local extraction: never invent education or project entries."""
+"""简历本地保守解析模块：仅抽取原文中明确出现的学校、项目、技能与证书，绝不虚构经历。"""
 from io import BytesIO
 import re
 import zipfile
@@ -8,6 +8,7 @@ from app.api.contracts import ParsedContent
 from app.services.common import ServiceError
 
 def extract(file_data, file_name):
+    """解析 PDF 或 DOCX 简历字节流，返回符合 ParsedContent 结构的字典供用户校对确认。"""
     if file_name.lower().endswith('.pdf'):
         if not file_data.startswith(b'%PDF-'):
             raise ValueError('文件内容不是有效 PDF')

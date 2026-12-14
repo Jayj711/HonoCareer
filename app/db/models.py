@@ -1,4 +1,5 @@
-"""SQLite schema. Immutable snapshots preserve historical context."""
+"""SQLite 数据库建表脚本定义：使用不可变快照保存会话上下文，并通过唯一索引保障幂等与并发安全。"""
+# 初始化全部业务表与索引的 DDL 语句（按用户、资料、会话、消息/事件日志、报告、弱项/记忆、幂等表划分）
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
  id TEXT PRIMARY KEY, account TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,

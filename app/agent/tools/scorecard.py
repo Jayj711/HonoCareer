@@ -1,14 +1,20 @@
+"""四维评分卡生成与强校验模块：负责演示规则评分，以及对云端模型输出的维度和证据真实性校验。"""
 import re
+from app.agent.tracing import traceable
 from app.api.contracts import Scorecard
 from app.services.common import ServiceError
 
+# 面试模式四个标准评分维度（英文键 -> 中文名）
 DIMENSIONS={'expression_clarity':'表达清晰度','logic':'逻辑性','role_match':'岗位/场景匹配度','adaptability':'应变能力'}
+# 答辩模式四个标准评分维度（英文键 -> 中文名）
 DEFENSE_DIMENSIONS={'topic_value':'选题价值','research_depth':'研究深度','expression':'答辩表达','adaptability':'临场应变'}
 
 def dimensions_for(context):
+    """根据会话模式（interview/defense）返回对应的四维评分字典。"""
     return DEFENSE_DIMENSIONS if context.get('session',{}).get('mode')=='defense' else DIMENSIONS
 
 def demo_scorecard(context):
+    """使用确定性本地规则生成演示评分卡（无用户回答时全维度给 0 分并标注证据不足）。"""
     if context.get('session',{}).get('mode')=='defense':
         answers=[m for m in context['messages'] if m['role']=='user']
         evidence=[m['id'] for m in answers]
@@ -39,7 +45,9 @@ def demo_scorecard(context):
             'summary':'本地规则演示评分：用于验证流程与证据引用，不代表云端 AI 对能力的评估。',
             'actionItems':[suggestions['logic'],suggestions['adaptability']]}
 
+@traceable(run_type='chain',name='tool.scorecard.generate',process_inputs=lambda inputs:{'mode':(inputs.get('context') or {}).get('session',{}).get('mode'),'scene':(inputs.get('context') or {}).get('scene'),'answer_count':sum(1 for m in (inputs.get('context') or {}).get('messages',[]) if m.get('role')=='user')})
 async def generate(provider,context):
+    """调用模型生成评分并执行严格校验（四维键齐全、证据 messageId 真实存在），计算总分与弱项标签。"""
     dimensions=dimensions_for(context)
     answers=[m for m in context['messages'] if m['role']=='user']
     raw=await provider.score(context) if answers else demo_scorecard(context)
