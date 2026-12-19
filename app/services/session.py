@@ -1,5 +1,6 @@
 """训练会话全生命周期服务：负责会话幂等创建、快照固化、标题/模式编辑、结束入队评分与取消中止。"""
 import json
+from app.agent.subagents import route_subagent
 from app.services import profile
 from app.services.common import ServiceError, dump, fingerprint, idem_get, idem_put, now, owned, paginate, uid
 
@@ -7,11 +8,11 @@ from app.services.common import ServiceError, dump, fingerprint, idem_get, idem_
 SCENE_LABELS={'employment':'求职','volunteer':'志愿者','club':'社团','thesis':'论文','research':'科研','course':'课程'}
 
 def view(row,db=None,detail=False):
-    """拼装会话摘要或详情视图，关联查询报告状态、总分、活跃回复 ID 及快照内容。"""
+    """拼装会话摘要或详情视图，计算结束标志 isEnded，并关联查询报告状态、总分、活跃回复 ID 及快照内容。"""
     snapshot=json.loads(row['profile_snapshot'])
     report=db.execute('SELECT * FROM reports WHERE session_id=?',(row['id'],)).fetchone() if db else None
     result={'sessionId':row['id'],'title':row['title'],'mode':row['mode'],'scene':row['scene'],
-            'status':row['status'],'stage':row['stage'],'modality':row['modality'],
+            'status':row['status'],'stage':row['stage'],'isEnded':row['status']!='active' or row['stage']=='review','modality':row['modality'],
             'profileSnapshotVersion':snapshot['version'],'createdAt':row['created_at'],'startedAt':row['created_at'],
             'updatedAt':row['updated_at'],'endedAt':row['ended_at'],'reportId':report['id'] if report else None,
             'reportStatus':('ready' if report['status']=='completed' else 'failed' if report['status']=='failed' else 'pending') if report else None,
@@ -64,7 +65,8 @@ def create(database,user_id,body,key):
         first=f'你好，欢迎参加{target}的模拟面试。请先用一分钟介绍自己，重点说明与你申请方向相关的经历，以及你希望在本次面试中展示的优势。'
         if body.mode=='defense':
             first=f'你好，欢迎参加《{target}》的模拟答辩。请先陈述选题背景、研究方法、主要成果及你个人的工作。'
-        db.execute('INSERT INTO messages VALUES (?,?,1,?,?,?,?,?,?,?)',(uid('msg'),resource_id,'assistant','question',first,'text','opening',None,stamp))
+        opening_agent=route_subagent(body.mode,body.scene,'opening',1)
+        db.execute('INSERT INTO messages (id,session_id,seq,role,kind,content,input_mode,stage,audio_id,created_at,agent_id,agent_name) VALUES (?,?,1,?,?,?,?,?,?,?,?,?)',(uid('msg'),resource_id,'assistant','question',first,'text','opening',None,stamp,opening_agent.id,opening_agent.name))
         idem_put(db,user_id,'sessions',key,digest,resource_id)
         return view(owned(db,'sessions',resource_id,user_id),db,True)
 

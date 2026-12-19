@@ -1,10 +1,27 @@
 """DeepSeek 大模型适配器：封装流式对话、JSON 评分报告与答辩材料结构化抽取请求。"""
 import json
+import re
 import time
 import httpx
 from app.agent.prompts import score_messages
 from app.agent.tracing import set_run_context, traceable, tracing_enabled
 from app.services.common import ServiceError
+
+def _parse_json_object(text):
+    """宽容解析模型返回的 JSON 对象：自动剥离 Markdown 代码块及前后杂文。"""
+    if not isinstance(text,str):
+        raise ValueError('non-string json content')
+    cleaned=text.strip()
+    fence=re.match(r'^```(?:json)?\s*(.*?)\s*```$',cleaned,re.S|re.I)
+    if fence:
+        cleaned=fence.group(1).strip()
+    try:
+        return json.loads(cleaned)
+    except ValueError:
+        start,end=cleaned.find('{'),cleaned.rfind('}')
+        if start!=-1 and end>start:
+            return json.loads(cleaned[start:end+1])
+        raise
 
 class DeepSeekProvider:
     """基于 httpx.AsyncClient 的 DeepSeek API 提供方实现。"""
@@ -72,8 +89,10 @@ class DeepSeekProvider:
             payload=response.json()
             if payload.get('usage'):
                 set_run_context(usage=payload['usage'])
-            return json.loads(payload['choices'][0]['message']['content'])
-        except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError):
+            raw_content=payload['choices'][0]['message']['content']
+            return _parse_json_object(raw_content)
+        except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError) as error:
+            set_run_context(metadata={'error_type':type(error).__name__})
             raise ServiceError(503,'AGENT_UNAVAILABLE','评分响应无效，请重新生成报告') from None
 
     async def close(self):
@@ -92,6 +111,8 @@ class DeepSeekProvider:
             payload=response.json()
             if payload.get('usage'):
                 set_run_context(usage=payload['usage'])
-            return json.loads(payload['choices'][0]['message']['content'])
-        except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError):
+            raw_content=payload['choices'][0]['message']['content']
+            return _parse_json_object(raw_content)
+        except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError) as error:
+            set_run_context(metadata={'error_type':type(error).__name__})
             raise ServiceError(503,'AGENT_UNAVAILABLE','答辩材料解析失败，请重试或手动补充') from None

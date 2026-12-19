@@ -4,6 +4,7 @@ import json
 import logging
 from app.agent.prompts import interview_messages
 from app.agent.state_machine import transition
+from app.agent.subagents import route_subagent
 from app.agent.tools import question_bank, job_description, scorecard
 from app.agent.tracing import flush_traces, set_run_context, traceable, warn_if_unavailable
 from app.parsers.resume import extract
@@ -111,19 +112,20 @@ class Orchestrator:
 
     @traceable(run_type='chain',name='agent.process_response',process_inputs=lambda inputs:{'response_id':inputs.get('response_id')})
     async def process_response(self,response_id):
-        """执行单轮对话核心闭环：推进状态机、调用前置检索工具、流式生成回复并落盘事件与消息。"""
+        """执行单轮对话核心闭环：推进状态机、路由专职子智能体、调用前置检索工具、流式生成回复并在终局附加结束标志与落盘。"""
         response=self.db.one('SELECT * FROM responses WHERE id=?',(response_id,))
         if not response: raise WorkCancelled()
         context=self.context(response['session_id']); session=context['session']
         answer=context['messages'][-1]['content']
         stage,turns=transition(session['stage'],session['stage_turns'],answer,session['mode'])
-        context.update(stage=stage,stageTurns=turns)
+        subagent=route_subagent(session['mode'],session['scene'],stage,turns)
+        context.update(stage=stage,stageTurns=turns,subagent=subagent)
         set_run_context(
-            inputs={'response_id':response_id,'session_id':session['id'],'user_answer':answer},
-            metadata={'session_id':session['id'],'mode':session['mode'],'scene':session['scene'],'prev_stage':session['stage'],'next_stage':stage,'stage_turns':turns},
-            tags=[session['mode'],session['scene'],stage],
+            inputs={'user_answer':answer,'session_id':session['id'],'response_id':response_id},
+            metadata={'session_id':session['id'],'mode':session['mode'],'scene':session['scene'],'prev_stage':session['stage'],'next_stage':stage,'stage_turns':turns,'subagent_id':subagent.id,'subagent_name':subagent.name},
+            tags=[session['mode'],session['scene'],stage,subagent.id],
         )
-        self.emit(response_id,'thinking',{})
+        self.emit(response_id,'thinking',{'agentId':subagent.id,'agentName':subagent.name})
         tool_call=uid('tool')
         tool_name='defense_material.questions' if session['mode']=='defense' else 'question_bank.search'
         self.emit(response_id,'tool_started',{'toolCallId':tool_call,'toolName':tool_name})
@@ -147,21 +149,31 @@ class Orchestrator:
             self.emit(response_id,'message_delta',{'messageId':message_id,'delta':delta,'offset':len(content)})
             content+=delta
         if not content.strip(): raise ServiceError(503,'AGENT_UNAVAILABLE','模型返回空回答，请重试')
+        is_ended=stage=='review'
+        if is_ended:
+            end_marker='【答辩已结束 · 正在为你生成复盘报告】' if session['mode']=='defense' else '【面试已结束 · 正在为你生成复盘报告】'
+            if end_marker not in content:
+                suffix='\n\n'+end_marker
+                self.emit(response_id,'message_delta',{'messageId':message_id,'delta':suffix,'offset':len(content)})
+                content+=suffix
         with self.db.transaction() as db:
             current=db.execute('SELECT status FROM responses WHERE id=?',(response_id,)).fetchone()
             if not current or current['status']!='processing': raise WorkCancelled()
             seq=db.execute('SELECT MAX(seq)+1 FROM messages WHERE session_id=?',(session['id'],)).fetchone()[0]
-            db.execute('INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?)',(message_id,session['id'],seq,'assistant','review' if stage=='review' else 'question',content,'text',stage,None,now()))
+            db.execute('INSERT INTO messages (id,session_id,seq,role,kind,content,input_mode,stage,audio_id,created_at,agent_id,agent_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(message_id,session['id'],seq,'assistant','review' if is_ended else 'question',content,'text',stage,None,now(),subagent.id,subagent.name))
             db.execute('UPDATE sessions SET stage=?,stage_turns=?,updated_at=? WHERE id=?',(stage,turns,now(),session['id']))
             if stage!=session['stage']: append_event(db,response_id,'stage_changed',{'stage':stage})
-            append_event(db,response_id,'message_completed',{'messageId':message_id,'content':content,'stage':stage})
-            if stage=='review':
+            completed_payload={'messageId':message_id,'content':content,'stage':stage,'agentId':subagent.id,'agentName':subagent.name,'isEnded':is_ended}
+            if is_ended:
+                completed_payload['endReason']='flow_complete'
+            append_event(db,response_id,'message_completed',completed_payload)
+            if is_ended:
                 enqueue_report(db,session['id'])
                 db.execute("UPDATE responses SET status='waiting_report' WHERE id=?",(response_id,))
             else:
                 append_event(db,response_id,'done',{})
                 db.execute("UPDATE responses SET status='completed' WHERE id=?",(response_id,))
-        set_run_context(outputs={'message_id':message_id,'stage':stage,'stage_turns':turns,'content':content})
+        set_run_context(outputs={'content':content,'agent_name':subagent.name,'agent_id':subagent.id,'stage':stage,'stage_turns':turns,'is_ended':is_ended,'message_id':message_id})
 
     @traceable(run_type='chain',name='agent.process_report',process_inputs=lambda inputs:{'report_id':inputs.get('report_id')})
     async def process_report(self,report_id):
@@ -170,14 +182,14 @@ class Orchestrator:
         if not report: raise WorkCancelled()
         context=self.context(report['session_id'])
         set_run_context(
-            inputs={'report_id':report_id,'session_id':report['session_id']},
+            inputs={'session_id':report['session_id'],'report_id':report_id},
             metadata={'session_id':report['session_id'],'mode':context['session']['mode'],'scene':context['scene']},
             tags=[context['session']['mode'],context['scene'],'report'],
         )
         result=await scorecard.generate(self.provider,context)
         stamp=now()
         result.update(reportId=report_id,sessionId=report['session_id'],mode=context['session']['mode'],status='completed',generatedAt=stamp)
-        set_run_context(outputs={'overallScore':result.get('overallScore'),'weakPointTags':result.get('weakPointTags'),'evaluationSource':result.get('evaluationSource')})
+        set_run_context(outputs={'summary':result.get('summary'),'overallScore':result.get('overallScore'),'weakPointTags':result.get('weakPointTags'),'evaluationSource':result.get('evaluationSource')})
         with self.db.transaction() as db:
             if not db.execute('SELECT 1 FROM reports WHERE id=?',(report_id,)).fetchone(): raise WorkCancelled()
             db.execute("UPDATE reports SET status='completed',content=?,generated_at=? WHERE id=?",(dump(result),stamp,report_id))
@@ -227,7 +239,10 @@ class Orchestrator:
         if not row: raise WorkCancelled()
         set_run_context(inputs={'material_id':identifier,'file_name':row['file_name']},metadata={'file_name':row['file_name']},tags=['defense','material'])
         text=await asyncio.to_thread(extract_text,row['file_data'],row['file_name'])
-        result=DefenseContent.model_validate(await self.provider.structure_material(text)).model_dump()
+        raw=await self.provider.structure_material(text)
+        if isinstance(raw,dict):
+            raw={k:v for k,v in raw.items() if k in DefenseContent.model_fields}
+        result=DefenseContent.model_validate(raw).model_dump()
         set_run_context(outputs={'topic':result.get('topic',''),'warnings_count':len(result.get('warnings',[]))})
         with self.db.transaction() as db:
             db.execute("UPDATE defense_materials SET status='review_required',parsed_content=?,error=NULL,updated_at=? WHERE id=? AND status='processing'",(dump(result),now(),identifier))

@@ -6,16 +6,20 @@ class DemoProvider:
     """不调用外部云端模型的本地规则演示实现。"""
     name='demo'  # 提供方标识名称（报告中会据此标记为演示评分）
     async def stream(self,messages,context):
-        """按当前阶段与候选问题生成演示回复，并分片模拟流式输出。"""
+        """按当前阶段、路由子智能体角色与候选问题生成演示回复，并分片模拟流式输出。"""
         stage=context['stage']
         answer=context['messages'][-1]['content']
+        subagent=context.get('subagent')
+        prefix=f'【{subagent.name}】' if subagent else ''
+        is_defense=context.get('session',{}).get('mode')=='defense'
         if stage=='review':
-            text='本次模拟面试已结束。谢谢你的认真回答，接下来将整理四个维度的表现、回答证据和下一次练习建议。'
+            ending='本次模拟答辩已结束' if is_defense else '本次模拟面试已结束'
+            text=f'{prefix}{ending}。谢谢你的认真回答，接下来将整理四个维度的表现、回答证据和下一次练习建议。'
         else:
             question=context['questions'][min(context.get('stageTurns',1)-1,len(context['questions'])-1)]['question']
-            if context.get('stageTurns',1)>1:
+            if not is_defense and context.get('stageTurns',1)>1:
                 question='请围绕刚才的经历补充：你个人做出的关键行动是什么，如何判断最终结果？'
-            text=f'你提到了“{answer[:36]}”。{question}'
+            text=f'{prefix}你提到了“{answer[:36]}”。{question}'
         for offset in range(0,len(text),8):
             await asyncio.sleep(0.008)
             yield text[offset:offset+8]

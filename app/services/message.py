@@ -6,7 +6,8 @@ def view(row):
     """将 messages 表行记录格式化为对外返回的消息字典。"""
     return {'messageId':row['id'],'sessionId':row['session_id'],'seq':row['seq'],'role':row['role'],
             'kind':row['kind'],'content':row['content'],'inputMode':row['input_mode'],'stage':row['stage'],
-            'audioId':row['audio_id'],'createdAt':row['created_at']}
+            'audioId':row['audio_id'],'createdAt':row['created_at'],
+            'agentId':row.get('agent_id'),'agentName':row.get('agent_name')}
 
 def append_event(db,response_id,event,payload):
     """在当前事务中为指定 response_id 分配递增序号并持久化一条 SSE 事件。"""
@@ -29,7 +30,7 @@ def submit(database,user_id,session_id,body):
             raise ServiceError(409,'SESSION_STATE_CONFLICT','请等待当前问题生成完成')
         seq=db.execute('SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE session_id=?',(session_id,)).fetchone()[0]
         message_id,response_id,stamp=uid('msg'),uid('rsp'),now()
-        db.execute('INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?)',(message_id,session_id,seq,'user',body.kind,body.content,body.inputMode,session['stage'],body.audioId,stamp))
+        db.execute('INSERT INTO messages (id,session_id,seq,role,kind,content,input_mode,stage,audio_id,created_at,agent_id,agent_name) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(message_id,session_id,seq,'user',body.kind,body.content,body.inputMode,session['stage'],body.audioId,stamp,None,None))
         db.execute('INSERT INTO responses VALUES (?,?,?,?,?,?,?)',(response_id,session_id,body.clientMessageId,digest,message_id,'queued',stamp))
         append_event(db,response_id,'queued',{})
         db.execute('UPDATE sessions SET updated_at=? WHERE id=?',(stamp,session_id))

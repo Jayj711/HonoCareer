@@ -18,11 +18,16 @@ class Database:
         return db
 
     def initialize(self):
-        """启用 WAL 日志模式并执行全部建表与索引脚本。"""
+        """启用 WAL 日志模式，执行建表脚本并对已有旧库做向后兼容列迁移。"""
         db = self.connect()
         try:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            cols = {row["name"] for row in db.execute("PRAGMA table_info(messages)").fetchall()}
+            if "agent_id" not in cols:
+                db.execute("ALTER TABLE messages ADD COLUMN agent_id TEXT")
+            if "agent_name" not in cols:
+                db.execute("ALTER TABLE messages ADD COLUMN agent_name TEXT")
             db.commit()
         finally:
             db.close()

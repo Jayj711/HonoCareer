@@ -274,6 +274,8 @@ class MessageVO(Contract):
     stage: Stage  # 产生该消息时所处的训练阶段
     createdAt: str  # 创建时间（UTC ISO 字符串）
     audioId: str | None = None  # 可选音频标识
+    agentId: str | None = None  # 发言子智能体唯一标识（用户消息或旧数据为 None）
+    agentName: str | None = None  # 发言子智能体中文角色名（如 主面官、技术/专业面官、方法论评委）
 
 class UserVO(Contract):
     """当前用户基础信息响应视图。"""
@@ -384,6 +386,7 @@ class SessionVO(Contract):
     scene: Scene  # 训练场景
     status: Literal['active','generating_report','completed','failed','cancelled']  # 会话状态
     stage: Stage  # 当前所处阶段
+    isEnded: bool = False  # 会话对话是否已结束（进入复盘或非 active 状态时为 True）
     modality: Literal['text','voice']  # 交互模态
     profileSnapshotVersion: int  # 创建时快照画像的版本号
     createdAt: str  # 创建时间

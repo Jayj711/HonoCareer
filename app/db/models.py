@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS messages (
  id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
  seq INTEGER NOT NULL, role TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL,
  input_mode TEXT NOT NULL, stage TEXT NOT NULL, audio_id TEXT, created_at TEXT NOT NULL,
+ agent_id TEXT, agent_name TEXT,
  UNIQUE(session_id, seq)
 );
 CREATE TABLE IF NOT EXISTS responses (

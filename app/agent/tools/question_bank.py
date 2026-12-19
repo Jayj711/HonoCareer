@@ -26,7 +26,7 @@ from app.agent.tracing import traceable
 
 @traceable(run_type='retriever',name='tool.question_bank.search')
 def search(scene,stage,keywords='',used_ids=()):
-    """按场景与阶段过滤题库，结合关键词命中得分和已用惩罚返回前 2 道候选题目。"""
+    """按场景与阶段过滤题库，结合关键词命中得分和已用惩罚返回前 3 道候选题目。"""
     tokens=[s.lower() for s in keywords.split() if s]
     candidates=[]
     for identifier,item_scene,item_stage,tags,question in QUESTIONS:
@@ -34,4 +34,4 @@ def search(scene,stage,keywords='',used_ids=()):
             score=sum(token in (tags+' '+question).lower() for token in tokens) - (100 if identifier in used_ids else 0)
             candidates.append((score,identifier,question))
     candidates.sort(key=lambda x:(-x[0],x[1]))
-    return [{'questionId':x[1],'question':x[2],'source':'curated_local_bank'} for x in candidates[:2]]
+    return [{'questionId':x[1],'question':x[2],'source':'curated_local_bank'} for x in candidates[:3]]
